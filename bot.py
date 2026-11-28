@@ -599,7 +599,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         welcome_text = (
-            "👋 欢迎来到T1体育平台！\n\n"
+            "👋 欢迎来到盛世体育平台！\n\n"
             "🔥 请直接在对话框发送消息咨询，或点击下方按钮选择您需要体验的服务："
         )
     
