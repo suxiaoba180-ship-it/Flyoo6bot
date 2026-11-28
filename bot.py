@@ -413,6 +413,22 @@ def get_support_control_keyboard(customer_id, current_agent_name=None):
             [InlineKeyboardButton("📥 点击接入接待", callback_data=f"take_agent_{customer_id}")]
         ])
 
+async def send_support_panel(bot, thread_id, customer_id, notice=""):
+    owner, name = get_customer_agent(customer_id)
+    if owner is None:
+        name = None
+        status = "📥 等待接待。点击下方按钮或发送 /take 接入。"
+    else:
+        name = name or str(owner)
+        status = f"🔒 已由【{name}】接待。\n🔓 释放/转交客户：/release"
+    await bot.send_message(
+        chat_id=SUPPORT_GROUP_ID,
+        message_thread_id=thread_id,
+        text=f"{notice}\n{status}" if notice else status,
+        reply_markup=get_support_control_keyboard(customer_id, name),
+    )
+
+
 async def topic_exists(context: ContextTypes.DEFAULT_TYPE, topic_id):
     return True
 
@@ -701,11 +717,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except TelegramError as exc:
                 logger.info("接待按钮状态更新：%s", exc)
             if owner == user.id:
-                await context.bot.send_message(
-                    chat_id=SUPPORT_GROUP_ID,
-                    message_thread_id=query.message.message_thread_id,
-                    text=result
-                )
+                await send_support_panel(context.bot, query.message.message_thread_id, customer_id)
 
         elif action == "release":
             release_customer_agent_db(customer_id)
@@ -717,11 +729,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception:
                 pass
 
-            await context.bot.send_message(
-                chat_id=SUPPORT_GROUP_ID,
-                message_thread_id=query.message.message_thread_id,
-                text="🔓 该客户已被释放。"
-            )
+            await send_support_panel(context.bot, query.message.message_thread_id, customer_id,
+                                     "🔓 该客户已被释放。")
         return
 
     if data == "none":
@@ -965,14 +974,15 @@ async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if message.sender_chat or not await is_support_admin(context.bot, user):
         await message.reply_text("请使用客服群管理员的个人身份操作。")
         return
-    if message.text.split()[0].split("@")[0].lower() == "/take":
-        await message.reply_text(claim_customer(customer_id, user), message_thread_id=thread_id)
-        return
+    command = message.text.split()[0].split("@")[0].lower()
+    notice = ""
+    if command == "/take":
+        notice = claim_customer(customer_id, user)
+    elif command == "/release":
+        release_customer_agent_db(customer_id)
+        notice = "🔓 该客户已被释放。"
+    await send_support_panel(context.bot, thread_id, customer_id, notice)
 
-    release_customer_agent_db(customer_id)
-    sent_msg = await message.reply_text("🔓 已成功释放该客户！")
-    if context.job_queue:
-        context.job_queue.run_once(delete_notification_callback, when=10, data={"chat_id": chat.id, "message_id": sent_msg.message_id})
 
 async def admin_reply_customer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
@@ -1621,7 +1631,7 @@ def main():
     app.add_handler(CommandHandler("admin", admin_test))
     app.add_handler(CommandHandler("groupid", groupid))
     app.add_handler(CommandHandler("test_basketball", test_basketball_manual))
-    app.add_handler(CommandHandler(["take", "release"], support_command))
+    app.add_handler(CommandHandler(["take", "release", "panel"], support_command))
 
     app.add_handler(CommandHandler("register", start))
     app.add_handler(CommandHandler("newbie", start))
