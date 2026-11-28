@@ -171,16 +171,30 @@ def get_customer_agent(customer_id):
             return None, None
         return row["agent_id"], row["agent_name"]
 
-def save_customer_agent(customer_id, agent_id, agent_name):
+def claim_customer(customer_id, user):
     with db_connect() as conn:
         conn.execute("""
             INSERT INTO customer_agents(customer_id, agent_id, agent_name)
-            VALUES(?, ?, ?)
-            ON CONFLICT(customer_id) DO UPDATE SET
-                agent_id=excluded.agent_id,
-                agent_name=excluded.agent_name
-        """, (customer_id, agent_id, agent_name))
-        conn.commit()
+            VALUES (?, ?, ?)
+            ON CONFLICT(customer_id) DO NOTHING
+        """, (customer_id, user.id, user.full_name))
+        owner = conn.execute(
+            "SELECT agent_id, agent_name FROM customer_agents WHERE customer_id=?",
+            (customer_id,)
+        ).fetchone()
+    if owner["agent_id"] == user.id:
+        return f"✅ 客服【{user.full_name}】已接入，可以回复客户。"
+    return f"该客户已由【{owner['agent_name']}】接待。"
+
+
+async def is_support_admin(bot, user):
+    try:
+        member = await bot.get_chat_member(SUPPORT_GROUP_ID, user.id)
+        return member.status in ("administrator", "creator")
+    except TelegramError as exc:
+        logger.warning("客服管理员身份查询失败：%s", exc)
+        return False
+
 
 def release_customer_agent_db(customer_id):
     with db_connect() as conn:
@@ -432,7 +446,7 @@ async def ensure_customer_topic(context: ContextTypes.DEFAULT_TYPE, user):
                 f"👤 姓名：{user.full_name}\n"
                 f"🔹 用户名：{username}\n"
                 f"🆔 Telegram ID：{user.id}\n\n"
-                "📌 【此客户名片已置顶，请点击下方按钮抢单/接入】"
+                "📌 【此客户名片已置顶，请点击下方按钮或发送 /take 接入】"
             ),
             reply_markup=get_support_control_keyboard(customer_id)
         )
@@ -663,39 +677,35 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
 
     if data.startswith("take_agent_") or data.startswith("release_agent_"):
-        try:
-            member = await context.bot.get_chat_member(chat_id=SUPPORT_GROUP_ID, user_id=user.id)
-            if member.status not in ("administrator", "creator"):
-                await query.answer("❌ 只有群管理员才可以操作！", show_alert=True)
-                return
-        except Exception:
-            await query.answer("❌ 权限校验失败", show_alert=True)
+        if not query.message or query.message.chat.id != SUPPORT_GROUP_ID:
+            await query.answer("请在客服群的客户话题里操作。", show_alert=True)
+            return
+        if not await is_support_admin(context.bot, user):
+            await query.answer("未能确认客服群管理员身份。", show_alert=True)
             return
 
-        parts = data.split("_")
-        action = parts[0]
-        customer_id = int(parts[2])
+        action, _, customer = data.split("_")
+        customer_id = int(customer)
+        if get_customer_by_topic(query.message.message_thread_id) != customer_id:
+            await query.answer("请在对应客户的当前话题操作。", show_alert=True)
+            return
 
         if action == "take":
-            current_agent, current_agent_name = get_customer_agent(customer_id)
-            if current_agent and current_agent != user.id:
-                await query.answer(f"❌ 该客户已被 【{current_agent_name or '其他客服'}】 抢先接入！", show_alert=True)
-                return
-            
-            save_customer_agent(customer_id, user.id, user.full_name)
-            await query.answer(f"✅ 成功接入客户 【{user.full_name}】！", show_alert=True)
+            result = claim_customer(customer_id, user)
+            owner, name = get_customer_agent(customer_id)
+            await query.answer(result, show_alert=True)
             try:
                 await query.edit_message_reply_markup(
-                    reply_markup=get_support_control_keyboard(customer_id, user.full_name)
+                    reply_markup=get_support_control_keyboard(customer_id, name)
                 )
-            except Exception:
-                pass
-            
-            await context.bot.send_message(
-                chat_id=SUPPORT_GROUP_ID,
-                message_thread_id=query.message.message_thread_id,
-                text=f"🔒 客服 **{user.full_name}** 已成功接入该对话。"
-            )
+            except TelegramError as exc:
+                logger.info("接待按钮状态更新：%s", exc)
+            if owner == user.id:
+                await context.bot.send_message(
+                    chat_id=SUPPORT_GROUP_ID,
+                    message_thread_id=query.message.message_thread_id,
+                    text=result
+                )
 
         elif action == "release":
             release_customer_agent_db(customer_id)
@@ -892,12 +902,15 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
     if not topic_id:
         return
 
+    owner, _ = get_customer_agent(user.id)
+    keyboard = get_support_control_keyboard(user.id) if owner is None else None
     try:
         await context.bot.copy_message(
             chat_id=SUPPORT_GROUP_ID,
             from_chat_id=user.id,
             message_id=message.message_id,
-            message_thread_id=topic_id
+            message_thread_id=topic_id,
+            reply_markup=keyboard
         )
     except Exception as e:
         # 如果报错是因为话题找不到（被手动删了）
@@ -915,7 +928,8 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
                         chat_id=SUPPORT_GROUP_ID,
                         from_chat_id=user.id,
                         message_id=message.message_id,
-                        message_thread_id=new_topic_id
+                        message_thread_id=new_topic_id,
+                        reply_markup=keyboard
                     )
                     return
                 except Exception as inner_e:
@@ -932,7 +946,7 @@ async def delete_notification_callback(context: ContextTypes.DEFAULT_TYPE):
         pass
 
 
-async def release_customer(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
@@ -946,6 +960,13 @@ async def release_customer(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     customer_id = get_customer_by_topic(thread_id)
     if customer_id is None:
+        return
+
+    if message.sender_chat or not await is_support_admin(context.bot, user):
+        await message.reply_text("请使用客服群管理员的个人身份操作。")
+        return
+    if message.text.split()[0].split("@")[0].lower() == "/take":
+        await message.reply_text(claim_customer(customer_id, user), message_thread_id=thread_id)
         return
 
     release_customer_agent_db(customer_id)
@@ -961,11 +982,7 @@ async def admin_reply_customer(update: Update, context: ContextTypes.DEFAULT_TYP
     if not message or not user or not chat or chat.id != SUPPORT_GROUP_ID:
         return
 
-    try:
-        member = await context.bot.get_chat_member(chat_id=SUPPORT_GROUP_ID, user_id=user.id)
-        if member.status not in ("administrator", "creator"):
-            return
-    except Exception:
+    if message.sender_chat or not await is_support_admin(context.bot, user):
         return
 
     thread_id = message.message_thread_id
@@ -978,17 +995,12 @@ async def admin_reply_customer(update: Update, context: ContextTypes.DEFAULT_TYP
 
     assigned_agent, assigned_agent_name = get_customer_agent(customer_id)
 
-# 1. 如果该客户还没有任何管理员接单
     if assigned_agent is None:
-        try:
-            sent_err = await chat.send_message(
-                "⚠️ 您尚未接入该客户！请先点击上方名片中的【点击接入接待】按钮。",
-                message_thread_id=thread_id
-            )
-            if context.job_queue:
-                context.job_queue.run_once(delete_notification_callback, when=10, data={"chat_id": chat.id, "message_id": sent_err.message_id})
-        except Exception:
-            pass
+        await chat.send_message(
+            "这条回复尚未发给客户。请点击下方按钮或发送 /take 接入，再回复客户。",
+            message_thread_id=thread_id,
+            reply_markup=get_support_control_keyboard(customer_id)
+        )
         return
 
     # 2. 如果已被其他管理员接单，而当前说话的人不是接单人 -> 拦截并提示
@@ -1609,7 +1621,7 @@ def main():
     app.add_handler(CommandHandler("admin", admin_test))
     app.add_handler(CommandHandler("groupid", groupid))
     app.add_handler(CommandHandler("test_basketball", test_basketball_manual))
-    app.add_handler(CommandHandler("release", release_customer))
+    app.add_handler(CommandHandler(["take", "release"], support_command))
 
     app.add_handler(CommandHandler("register", start))
     app.add_handler(CommandHandler("newbie", start))
