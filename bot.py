@@ -417,14 +417,14 @@ async def send_support_panel(bot, thread_id, customer_id, notice=""):
     owner, name = get_customer_agent(customer_id)
     if owner is None:
         name = None
-        status = "📥 等待接待。点击下方按钮或发送 /take 接入。"
+        status = "📥 等待客服接待。"
     else:
         name = name or str(owner)
-        status = f"🔒 已由【{name}】接待。\n🔓 释放/转交客户：/release"
+        status = f"🔒 已由【{name}】接待。"
     await bot.send_message(
         chat_id=SUPPORT_GROUP_ID,
         message_thread_id=thread_id,
-        text=f"{notice}\n{status}" if notice else status,
+        text=notice or status,
         reply_markup=get_support_control_keyboard(customer_id, name),
     )
 
@@ -462,7 +462,7 @@ async def ensure_customer_topic(context: ContextTypes.DEFAULT_TYPE, user):
                 f"👤 姓名：{user.full_name}\n"
                 f"🔹 用户名：{username}\n"
                 f"🆔 Telegram ID：{user.id}\n\n"
-                "📌 【此客户名片已置顶，请点击下方按钮或发送 /take 接入】"
+                "📌 【此客户名片已置顶，请点击下方按钮接入】"
             ),
             reply_markup=get_support_control_keyboard(customer_id)
         )
@@ -1007,7 +1007,7 @@ async def admin_reply_customer(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if assigned_agent is None:
         await chat.send_message(
-            "这条回复尚未发给客户。请点击下方按钮或发送 /take 接入，再回复客户。",
+            "这条回复尚未发给客户。请点击下方按钮接入，再回复客户。",
             message_thread_id=thread_id,
             reply_markup=get_support_control_keyboard(customer_id)
         )
