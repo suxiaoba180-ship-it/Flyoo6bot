@@ -458,7 +458,6 @@ async def send_support_panel(bot, thread_id, customer_id, notice=""):
         chat_id=SUPPORT_GROUP_ID,
         message_thread_id=thread_id,
         text=(notice or status) + "\n客服操作：/take 接待 · /release 释放 · /panel 查看状态",
-        reply_markup=keyboard,
     )
 
 
@@ -522,7 +521,6 @@ async def notify_customer_action(context: ContextTypes.DEFAULT_TYPE, user, actio
                 chat_id=SUPPORT_GROUP_ID,
                 message_thread_id=topic_id,
                 text=text,
-                reply_markup=customer_keyboard(user.id),
             )
         except Exception as e:
             log_exception("同步客户按钮点击到群组失败", e, chat_id=SUPPORT_GROUP_ID, user_id=user.id)
@@ -738,31 +736,23 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.answer("请在对应客户的当前话题操作。", show_alert=True)
             return
 
-        if action == "take":
-            result = claim_customer(customer_id, user)
-            owner, name = get_customer_agent(customer_id)
-            await query.answer(result, show_alert=True)
+        thread_id = query.message.message_thread_id
+        card_id = get_support_card_id(customer_id, thread_id)
+        if card_id and query.message.message_id != card_id:
+            await query.answer("请使用客户名片上的接待按钮。", show_alert=True)
             try:
-                await query.edit_message_reply_markup(
-                    reply_markup=get_support_control_keyboard(customer_id, name)
-                )
+                await query.edit_message_reply_markup(reply_markup=None)
             except TelegramError as exc:
-                logger.info("接待按钮状态更新：%s", exc)
-            if owner == user.id:
-                await send_support_panel(context.bot, query.message.message_thread_id, customer_id)
+                logger.info("移除旧消息按钮失败：%s", exc)
+            return
 
-        elif action == "release":
+        if action == "take":
+            notice = claim_customer(customer_id, user)
+        else:
             release_customer_agent_db(customer_id)
-            await query.answer("🔓 已成功释放该客户。", show_alert=True)
-            try:
-                await query.edit_message_reply_markup(
-                    reply_markup=get_support_control_keyboard(customer_id)
-                )
-            except Exception:
-                pass
-
-            await send_support_panel(context.bot, query.message.message_thread_id, customer_id,
-                                     "🔓 该客户已被释放。")
+            notice = "🔓 该客户已被释放。"
+        await query.answer(notice, show_alert=True)
+        await send_support_panel(context.bot, thread_id, customer_id, notice)
         return
 
     if data == "none":
@@ -943,14 +933,12 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
     if not topic_id:
         return
 
-    keyboard = customer_keyboard(user.id)
     try:
         await context.bot.copy_message(
             chat_id=SUPPORT_GROUP_ID,
             from_chat_id=user.id,
             message_id=message.message_id,
             message_thread_id=topic_id,
-            reply_markup=keyboard
         )
     except Exception as e:
         # 如果报错是因为话题找不到（被手动删了）
@@ -969,7 +957,6 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
                         from_chat_id=user.id,
                         message_id=message.message_id,
                         message_thread_id=new_topic_id,
-                        reply_markup=keyboard
                     )
                     return
                 except Exception as inner_e:
@@ -1046,9 +1033,8 @@ async def admin_reply_customer(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if assigned_agent is None:
         await chat.send_message(
-            "这条回复尚未发给客户。请点击接待按钮，或单独发送 /take，接入后请重发刚才的回复。",
+            "这条回复尚未发给客户。请点击客户名片上的接待按钮，或单独发送 /take，接入后请重发刚才的回复。",
             message_thread_id=thread_id,
-            reply_markup=get_support_control_keyboard(customer_id)
         )
         return
 
