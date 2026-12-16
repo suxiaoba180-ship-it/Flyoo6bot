@@ -262,7 +262,7 @@ init_db()
 # ==================================================
 # 定时群发广告配置
 # ==================================================
-AD_TEXT = """🎉 盛世体育｜三重福利惊喜来袭！
+AD_TEXT = """🎉 盛优汇｜三重福利惊喜来袭！
 
 🎁 新人首存豪礼
 首存彩金、包赔福利二选一！
@@ -277,8 +277,8 @@ AD_TEXT = """🎉 盛世体育｜三重福利惊喜来袭！
 
 ✨ 每日互动有惊喜，月月冲榜赢福利！
 
-📩 福利兑换及活动详情，请联系群内管理员。
-👑 盛世体育｜精彩不停，福利不断！"""
+📩 福利兑换及活动详情，请联系： @sheng0181bot
+👑 盛优汇｜精彩不停，福利不断！"""
 
 GROUP_ADS = {
     -1003074632804: {
@@ -579,7 +579,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🌐 备用官方网站\n"
             "🔗 https://58zsheuu.vip\n"
             "\n"
-            "注册完成联系管理员领取专区新人红包"
+            "注册完成联系： @sheng0181bot 领取专区新人红包"
         )),
             "newbie": ("🎁 新人彩金", "newbie.png", (
             "👑 优客体育｜新用户专属福利来袭！🎉\n"
@@ -604,7 +604,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🎉 日存福利已开启，天天存，天天领！\n"
             "每日充值即可享受专属福利，金额越高，惊喜越多！\n"
             "安全可靠，到账迅速，福利天天都有，精彩赛事不断！\n"
-            "选择盛世体育，让每一笔存款都更有价值！"
+            "选择盛优汇，让每一笔存款都更有价值！"
         )),
             "invite": ("👥 推荐好礼", "invite.png", (
             "👑 盛优汇｜邀请好友专属福利 🎉\n"
@@ -778,7 +778,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🌐 备用官方网站\n"
         "🔗 https://58zsheuu.vip\n"
         "\n"
-        "注册完成联系管理员领取专区新人红包"
+        "注册完成联系： @sheng0181bot 领取专区新人红包"
     )),
         "newbie": ("🎁 新人彩金", "newbie.png", (
         "👑 优客体育｜新用户专属福利来袭！🎉\n"
@@ -803,7 +803,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🎉 日存福利已开启，天天存，天天领！\n"
         "每日充值即可享受专属福利，金额越高，惊喜越多！\n"
         "安全可靠，到账迅速，福利天天都有，精彩赛事不断！\n"
-        "选择盛世体育，让每一笔存款都更有价值！"
+        "选择盛优汇，让每一笔存款都更有价值！"
     )),
         "invite": ("👥 推荐好礼", "invite.png", (
         "👑 盛优汇｜邀请好友专属福利 🎉\n"
@@ -883,7 +883,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "🌐 备用官方网站\n"
         "🔗 https://58zsheuu.vip\n"
         "\n"
-        "注册完成联系管理员领取专区新人红包"
+        "注册完成联系： @sheng0181bot 领取专区新人红包"
     )),
         "🎁 新人彩金": ("🎁 新人彩金", "newbie.png", (
         "👑 优客体育｜新用户专属福利来袭！🎉\n"
@@ -908,7 +908,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "🎉 日存福利已开启，天天存，天天领！\n"
         "每日充值即可享受专属福利，金额越高，惊喜越多！\n"
         "安全可靠，到账迅速，福利天天都有，精彩赛事不断！\n"
-        "选择盛世体育，让每一笔存款都更有价值！"
+        "选择盛优汇，让每一笔存款都更有价值！"
     )),
         "👥 推荐好礼": ("👥 推荐好礼", "invite.png", (
         "👑 盛优汇｜邀请好友专属福利 🎉\n"
