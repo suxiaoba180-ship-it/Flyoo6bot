@@ -582,7 +582,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "注册完成联系管理员领取专区新人红包"
         )),
             "newbie": ("🎁 新人彩金", "newbie.png", (
-            "👑 盛世体育｜新用户专属福利来袭！🎉\n"
+            "👑 优客体育｜新用户专属福利来袭！🎉\n"
             "🔥 新人豪礼上线，首存彩金惊喜加码！\n"
             "🎁 新人专享 · 双重福利任选\n"
             "💰 首存送彩金，最高赠送 888元\n"
@@ -781,7 +781,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "注册完成联系管理员领取专区新人红包"
     )),
         "newbie": ("🎁 新人彩金", "newbie.png", (
-        "👑 盛世体育｜新用户专属福利来袭！🎉\n"
+        "👑 优客体育｜新用户专属福利来袭！🎉\n"
         "🔥 新人豪礼上线，首存彩金惊喜加码！\n"
         "🎁 新人专享 · 双重福利任选\n"
         "💰 首存送彩金，最高赠送 888元\n"
@@ -886,7 +886,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "注册完成联系管理员领取专区新人红包"
     )),
         "🎁 新人彩金": ("🎁 新人彩金", "newbie.png", (
-        "👑 盛世体育｜新用户专属福利来袭！🎉\n"
+        "👑 优客体育｜新用户专属福利来袭！🎉\n"
         "🔥 新人豪礼上线，首存彩金惊喜加码！\n"
         "🎁 新人专享 · 双重福利任选\n"
         "💰 首存送彩金，最高赠送 888元\n"
