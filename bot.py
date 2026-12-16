@@ -565,7 +565,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         param = args[0] if args else command
         button_mapping = {
             "register": ("📝 注册平台", "register.png", (
-            "👑 盛世体育｜新人专属福利 🎉\n"
+            "👑 优客体育｜新人专属福利 🎉\n"
             "🎁 福利已上线，注册即可参与精彩活动！\n"
             "💰 首存彩金加码\n"
             "🧧 专属包赔活动\n"
@@ -573,10 +573,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🎯 竞猜互动奖励\n"
             "🎁 神秘隐藏福利\n"
             "━━━━━━━━━━━━━━\n"
-            "🌐 盛世体育官方网站\n"
-            "🔗 https://tf5555.cc\n\n"
+            "🌐 优客体育官方网站\n"
+            "🔗 https://kt0jn0b8.vip\n"
+            "\n"
             "🌐 备用官方网站\n"
-            "🔗 https://jq5555.vip\n\n"
+            "🔗 https://58zsheuu.vip\n"
+            "\n"
             "注册完成联系管理员领取专区新人红包"
         )),
             "newbie": ("🎁 新人彩金", "newbie.png", (
@@ -589,7 +591,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✨ 新用户专属福利，精彩不容错过！"
         )),
             "checkin": ("📅 签到彩金", "checkin.png", (
-            "👑 盛世体育｜每日签到福利 🎉\n"
+            "👑 盛优汇｜每日签到福利 🎉\n"
             "⚽️ 精彩赛事不停歇，每日签到享好礼！\n"
             "🎁 签到奖励 · 惊喜不断\n"
             "💰 每日签到可领 8元\n"
@@ -605,7 +607,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "选择盛世体育，让每一笔存款都更有价值！"
         )),
             "invite": ("👥 推荐好礼", "invite.png", (
-            "👑 盛世体育｜邀请好友专属福利 🎉\n"
+            "👑 盛优汇｜邀请好友专属福利 🎉\n"
             "🎁 好友同行，双重福利二选一！\n"
             "🤝 邀请好友加入，解锁专属推荐奖励！\n"
             "💰 好友首存 · 专属彩金\n"
@@ -615,7 +617,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🎯 包赔福利最高可达1200元！"
         )),
             "explore": ("🗺 探索秘境", "explore.png", (
-            "👑 盛世体育｜神秘福利即将开启！🎉\n"
+            "👑 盛优汇｜神秘福利即将开启！🎉\n"
             "🔒 福利秘境暂未开放，敬请期待！\n"
             "🎁 神秘惊喜正在筹备中\n"
             "✨ 全新福利活动，精彩即将揭晓\n"
@@ -629,8 +631,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         welcome_text = (
-            "👋 欢迎来到盛世体育平台！\n\n"
-            "🔥 请直接在对话框发送消息咨询，或点击下方按钮选择您需要体验的服务："
+            "👋 欢迎来到盛优汇体育平台！\n"
+            "\n"
+            "🔥 请直接在对话框发送消息咨询，或点击下方按钮选择您需要体验的服务"
         )
     
         start_image = os.path.join(BASE_DIR, "start.png")
@@ -761,7 +764,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     button_mapping = {
         "register": ("📝 注册平台", "register.png", (
-        "👑 盛世体育｜新人专属福利 🎉\n"
+        "👑 优客体育｜新人专属福利 🎉\n"
         "🎁 福利已上线，注册即可参与精彩活动！\n"
         "💰 首存彩金加码\n"
         "🧧 专属包赔活动\n"
@@ -769,10 +772,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🎯 竞猜互动奖励\n"
         "🎁 神秘隐藏福利\n"
         "━━━━━━━━━━━━━━\n"
-        "🌐 盛世体育官方网站\n"
-        "🔗 https://tf5555.cc\n\n"
+        "🌐 优客体育官方网站\n"
+        "🔗 https://kt0jn0b8.vip\n"
+        "\n"
         "🌐 备用官方网站\n"
-        "🔗 https://jq5555.vip\n\n"
+        "🔗 https://58zsheuu.vip\n"
+        "\n"
         "注册完成联系管理员领取专区新人红包"
     )),
         "newbie": ("🎁 新人彩金", "newbie.png", (
@@ -785,7 +790,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "✨ 新用户专属福利，精彩不容错过！"
     )),
         "checkin": ("📅 签到彩金", "checkin.png", (
-        "👑 盛世体育｜每日签到福利 🎉\n"
+        "👑 盛优汇｜每日签到福利 🎉\n"
         "⚽️ 精彩赛事不停歇，每日签到享好礼！\n"
         "🎁 签到奖励 · 惊喜不断\n"
         "💰 每日签到可领 8元\n"
@@ -801,7 +806,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "选择盛世体育，让每一笔存款都更有价值！"
     )),
         "invite": ("👥 推荐好礼", "invite.png", (
-        "👑 盛世体育｜邀请好友专属福利 🎉\n"
+        "👑 盛优汇｜邀请好友专属福利 🎉\n"
         "🎁 好友同行，双重福利二选一！\n"
         "🤝 邀请好友加入，解锁专属推荐奖励！\n"
         "💰 好友首存 · 专属彩金\n"
@@ -811,7 +816,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🎯 包赔福利最高可达1200元！"
     )),
         "explore": ("🗺 探索秘境", "explore.png", (
-        "👑 盛世体育｜神秘福利即将开启！🎉\n"
+        "👑 盛优汇｜神秘福利即将开启！🎉\n"
         "🔒 福利秘境暂未开放，敬请期待！\n"
         "🎁 神秘惊喜正在筹备中\n"
         "✨ 全新福利活动，精彩即将揭晓\n"
@@ -864,7 +869,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
     # 1. 检查用户点击的是不是底部固定菜单按钮的文本
     text_to_feature = {
         "📝 注册平台": ("📝 注册平台", "register.png", (
-        "👑 盛世体育｜新人专属福利 🎉\n"
+        "👑 优客体育｜新人专属福利 🎉\n"
         "🎁 福利已上线，注册即可参与精彩活动！\n"
         "💰 首存彩金加码\n"
         "🧧 专属包赔活动\n"
@@ -872,10 +877,12 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "🎯 竞猜互动奖励\n"
         "🎁 神秘隐藏福利\n"
         "━━━━━━━━━━━━━━\n"
-        "🌐 盛世体育官方网站\n"
-        "🔗 https://tf5555.cc\n\n"
+        "🌐 优客体育官方网站\n"
+        "🔗 https://kt0jn0b8.vip\n"
+        "\n"
         "🌐 备用官方网站\n"
-        "🔗 https://jq5555.vip\n\n"
+        "🔗 https://58zsheuu.vip\n"
+        "\n"
         "注册完成联系管理员领取专区新人红包"
     )),
         "🎁 新人彩金": ("🎁 新人彩金", "newbie.png", (
@@ -888,7 +895,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "✨ 新用户专属福利，精彩不容错过！"
     )),
         "📅 签到彩金": ("📅 签到彩金", "checkin.png", (
-        "👑 盛世体育｜每日签到福利 🎉\n"
+        "👑 盛优汇｜每日签到福利 🎉\n"
         "⚽️ 精彩赛事不停歇，每日签到享好礼！\n"
         "🎁 签到奖励 · 惊喜不断\n"
         "💰 每日签到可领 8元\n"
@@ -904,7 +911,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "选择盛世体育，让每一笔存款都更有价值！"
     )),
         "👥 推荐好礼": ("👥 推荐好礼", "invite.png", (
-        "👑 盛世体育｜邀请好友专属福利 🎉\n"
+        "👑 盛优汇｜邀请好友专属福利 🎉\n"
         "🎁 好友同行，双重福利二选一！\n"
         "🤝 邀请好友加入，解锁专属推荐奖励！\n"
         "💰 好友首存 · 专属彩金\n"
@@ -914,7 +921,7 @@ async def handle_private_message(update: Update, context: ContextTypes.DEFAULT_T
         "🎯 包赔福利最高可达1200元！"
     )),
         "🗺 探索秘境": ("🗺 探索秘境", "explore.png", (
-        "👑 盛世体育｜神秘福利即将开启！🎉\n"
+        "👑 盛优汇｜神秘福利即将开启！🎉\n"
         "🔒 福利秘境暂未开放，敬请期待！\n"
         "🎁 神秘惊喜正在筹备中\n"
         "✨ 全新福利活动，精彩即将揭晓\n"
