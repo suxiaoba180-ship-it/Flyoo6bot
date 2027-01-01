@@ -3,10 +3,11 @@ import re
 import sqlite3
 import logging
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import html
 
 import httpx
 
@@ -1679,6 +1680,59 @@ def lottery_window_open(now):
     end = LOTTERY_CHECK_END_HOUR * 60 + LOTTERY_CHECK_END_MINUTE
     return start <= minute <= end if start <= end else minute >= start or minute <= end
 
+# Calendar dates are Gregorian dates of Lunar New Year (HKO calendar).
+# Use lunar year, not Gregorian Jan 1, when assigning the zodiac to ball 01.
+LOTTERY_LUNAR_NEW_YEAR = {
+    2025: (1, 29), 2026: (2, 17), 2027: (2, 6),
+    2028: (1, 26), 2029: (2, 13), 2030: (2, 3),
+}
+LOTTERY_ANIMALS = ("鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪")
+LOTTERY_ANIMAL_EMOJI = ("🐭", "🐮", "🐯", "🐰", "🐲", "🐍", "🐴", "🐑", "🐵", "🐔", "🐶", "🐷")
+LOTTERY_RED = {1, 2, 7, 8, 12, 13, 18, 19, 23, 24, 29, 30, 34, 35, 40, 45, 46}
+LOTTERY_BLUE = {3, 4, 9, 10, 14, 15, 20, 25, 26, 31, 36, 37, 41, 42, 47, 48}
+LOTTERY_GREEN = {5, 6, 11, 16, 17, 21, 22, 27, 28, 32, 33, 38, 39, 43, 44, 49}
+
+def parse_lottery_draw_date(value):
+    if value is None or isinstance(value, bool):
+        return None
+    value = str(value).strip()
+    try:
+        if re.fullmatch(r"\d{8}", value):
+            return datetime.strptime(value, "%Y%m%d").date()
+        if re.fullmatch(r"\d{10}|\d{13}", value):
+            timestamp = int(value) / (1000 if len(value) == 13 else 1)
+            return datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Shanghai")).date()
+        normalized = value.replace("年", "-").replace("月", "-").replace("日", "").replace("/", "-")
+        try:
+            dt = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(ZoneInfo("Asia/Shanghai"))
+            return dt.date()
+        except ValueError:
+            match = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?", normalized)
+            if match:
+                return date(*(int(part) for part in match.groups()))
+    except (OverflowError, OSError, ValueError):
+        return None
+    return None
+
+def lottery_zodiac(number, draw_date):
+    boundary = LOTTERY_LUNAR_NEW_YEAR.get(draw_date.year)
+    if not boundary:
+        return "❔", "待核实"
+    lunar_year = draw_date.year - int((draw_date.month, draw_date.day) < boundary)
+    index = ((lunar_year - 2020) - (number - 1)) % 12
+    return LOTTERY_ANIMAL_EMOJI[index], LOTTERY_ANIMALS[index]
+
+def lottery_wave(number):
+    if number in LOTTERY_RED:
+        return "🔴", "红波"
+    if number in LOTTERY_BLUE:
+        return "🔵", "蓝波"
+    if number in LOTTERY_GREEN:
+        return "🟢", "绿波"
+    raise ValueError("特码不在01—49范围")
+
 def parse_lottery_json(payload):
     """Only parse clearly labelled result records. Never infer numbers from arbitrary HTML."""
     def nodes(value):
@@ -1706,7 +1760,12 @@ def parse_lottery_json(payload):
         if len(nums) == 6 and extra is not None:
             nums += balls(extra)
         if len(nums) == 7 and len(set(nums)) == 7 and all(1 <= x <= 49 for x in nums):
-            return str(issue), tuple(nums)
+            draw_date = None
+            for key in ("draw_date", "drawDate", "draw_time", "drawTime", "open_date", "openDate", "open_time", "openTime", "lotteryDate", "lotteryTime", "date"):
+                draw_date = parse_lottery_draw_date(node.get(key))
+                if draw_date is not None:
+                    break
+            return str(issue), tuple(nums), draw_date
     return None
 
 async def fetch_lottery_source(client, url):
@@ -1726,15 +1785,54 @@ async def load_lottery(client, spec):
     secondary, ss = await fetch_lottery_source(client, os.environ.get(secondary_key, secondary_default).strip())
     if primary and secondary and (primary[0] != secondary[0] or tuple(sorted(primary[1][:6])) != tuple(sorted(secondary[1][:6])) or primary[1][6] != secondary[1][6]):
         return None, "两个数据源不一致，停止发布"
+    if primary and secondary and primary[2] and secondary[2] and primary[2] != secondary[2]:
+        return None, "两个数据源开奖日期不一致，停止发布"
     result = primary or secondary
+    if primary and secondary and not primary[2] and secondary[2]:
+        result = (primary[0], primary[1], secondary[2])
     status = f"主源：{ps}；备用：{ss}"
     if result:
         status += f"；使用{'主源' if primary else '备用源'}"
     return result, status
 
-def lottery_text(name, result):
-    issue, nums = result
-    return f"🎱 【{name}开奖结果】\n期号：{issue}期\n平码：{' '.join(f'{n:02d}' for n in nums[:6])}\n特码：{nums[6]:02d}"
+def lottery_text(name, result, now=None):
+    issue, nums, source_date = result
+    now = now or china_now()
+    today = now.date()
+    # A date must be supplied by the result record, not fabricated from a period number.
+    valid_source_date = source_date is not None and source_date <= today
+    shown_date = source_date if valid_source_date else today
+    weekday = "一二三四五六日"[shown_date.weekday()]
+    date_text = f"{shown_date.year}年{shown_date.month}月{shown_date.day}日（星期{weekday}）"
+    if not valid_source_date:
+        date_text = "推送日期：" + date_text
+    flag = "🇭🇰" if name == "香港六合彩" else "🇲🇴"
+    period = str(issue)
+    original_year = None
+    m = re.fullmatch(r"(20\d{2})[-/]?(\d{3})", period)
+    if m:
+        original_year, period = int(m.group(1)), m.group(2)
+    elif re.fullmatch(r"\d{1,3}", period):
+        period = period.zfill(3)
+    period_text = f"第{html.escape(period)}期"
+    if original_year is not None and (not valid_source_date or original_year != shown_date.year) and original_year != shown_date.year:
+        period_text += f"（{original_year}年）"
+    special = nums[6]
+    animal_icon, animal = lottery_zodiac(special, shown_date)
+    animal_note = "" if valid_source_date or animal == "待核实" else "（按推送日期参考）"
+    color_icon, color = lottery_wave(special)
+    parity = "单" if special % 2 else "双"
+    size = "大" if special >= 25 else "小"
+    numbers = "".join(f"【{n:02d}】" for n in nums[:6])
+    return (
+        f"📅 {date_text}\n\n"
+        f"━━━━━━━━━━━━━━\n\n"
+        f"{flag} <b>{html.escape(name)}｜{period_text}</b>\n\n"
+        f"🔢 {numbers}\n\n"
+        f"🎯 <b>特别号码：【{special:02d}】</b>\n"
+        f"{animal_icon} 生肖：{animal}{animal_note}\n"
+        f"{color_icon} 波色：{color}｜单双：{parity}｜大小：{size}"
+    )
 
 def pending_lottery_groups(kind, issue):
     with db_connect() as conn:
@@ -1755,7 +1853,7 @@ async def lottery_scheduler_task(context):
             if result is None:
                 logger.warning("%s开奖未发布：%s", name, status)
                 continue
-            issue, nums = result
+            issue = result[0]
             text = lottery_text(name, result)
             poster = os.environ.get(poster_key, "").strip()
             for row in pending_lottery_groups(kind, issue):
@@ -1763,11 +1861,11 @@ async def lottery_scheduler_task(context):
                 try:
                     if poster:
                         try:
-                            await context.bot.send_photo(chat_id=chat_id, photo=poster, caption=text)
+                            await context.bot.send_photo(chat_id=chat_id, photo=poster, caption=text, parse_mode="HTML")
                         except TelegramError:
-                            await context.bot.send_message(chat_id=chat_id, text=text)
+                            await context.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
                     else:
-                        await context.bot.send_message(chat_id=chat_id, text=text)
+                        await context.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
                     with db_connect() as conn:
                         conn.execute("INSERT OR IGNORE INTO lottery_delivered VALUES (?,?,?)", (chat_id, kind, issue))
                         conn.commit()
@@ -1788,6 +1886,25 @@ async def test_lottery(update, context):
             result, status = await load_lottery(client, spec)
             lines.append(f"{name}：{'✅ ' + result[0] + '期' if result else '❌ 未取得有效数据'}\n{status}")
     await update.effective_message.reply_text("\n\n".join(lines))
+
+async def preview_lottery(update, context):
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        await update.effective_message.reply_text("❌ 你没有管理员权限。")
+        return
+    if update.effective_chat.type != "private":
+        await update.effective_message.reply_text("请在私聊中使用 /previewlottery。")
+        return
+    await update.effective_message.reply_text("🎱 开奖模板预览（仅私聊，不群发、不写入开奖记录）")
+    async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for spec in LOTTERY_SPECS:
+            _, name, flag, *_ = spec
+            if not enabled(flag):
+                continue
+            result, status = await load_lottery(client, spec)
+            if result is None:
+                await update.effective_message.reply_text(f"{name}：未取得有效数据\n{status}")
+                continue
+            await update.effective_message.reply_text(lottery_text(name, result), parse_mode="HTML")
 
 # ==================================================
 # 主程序
@@ -1820,6 +1937,7 @@ def main():
     if BASKETBALL_ENABLED:
         app.add_handler(CommandHandler("test_basketball", test_basketball_manual))
     app.add_handler(CommandHandler("testlottery", test_lottery))
+    app.add_handler(CommandHandler("previewlottery", preview_lottery))
     app.add_handler(CommandHandler(["take", "release", "panel"], support_command))
 
     app.add_handler(CommandHandler("register", start))
