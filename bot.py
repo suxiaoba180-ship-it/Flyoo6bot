@@ -3,11 +3,14 @@ import re
 import sqlite3
 import logging
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import html
+import hashlib
+from html.parser import HTMLParser
+from urllib.parse import urlparse
 
 import httpx
 
@@ -1665,9 +1668,9 @@ async def send_basketball_recommendations(context: ContextTypes.DEFAULT_TYPE):
 # 港澳六合彩：结构化数据解析、逐群去重及管理员诊断
 # ==================================================
 LOTTERY_SPECS = (
-    ("hk", "香港六合彩", "HK_LOTTERY_ENABLED", "HK_LOTTERY_PRIMARY_URL", "https://bet.hkjc.com/marksix/Results.aspx?lang=ch", "HK_LOTTERY_SECONDARY_URL", "https://api3.marksix6.net/lottery_api.php?type=hk", "HK_LOTTERY_POSTER"),
+    ("hk", "香港六合彩", "HK_LOTTERY_ENABLED", "HK_LOTTERY_PRIMARY_URL", "https://info.cld.hkjc.com/graphql/base/", "HK_LOTTERY_SECONDARY_URL", "https://www.lotobao.com/tools/loto/hk/mark6", "HK_LOTTERY_POSTER"),
     ("new_macau", "新澳门六合彩", "NEW_MACAU_LOTTERY_ENABLED", "NEW_MACAU_PRIMARY_URL", "https://api3.marksix6.net/lottery_api.php?type=newMacau", "NEW_MACAU_SECONDARY_URL", "", "NEW_MACAU_LOTTERY_POSTER"),
-    ("old_macau", "老澳门六合彩", "OLD_MACAU_LOTTERY_ENABLED", "OLD_MACAU_PRIMARY_URL", "https://api3.marksix6.net/lottery_api.php?type=oldMacau", "OLD_MACAU_SECONDARY_URL", "", "OLD_MACAU_LOTTERY_POSTER"),
+    ("old_macau", "老澳门六合彩", "OLD_MACAU_LOTTERY_ENABLED", "OLD_MACAU_PRIMARY_URL", "https://www.lotobao.com/tools/loto/mo/old_mark6", "OLD_MACAU_SECONDARY_URL", "https://api3.marksix6.net/lottery_api.php?type=oldMacau", "OLD_MACAU_LOTTERY_POSTER"),
 )
 LOTTERY_CHECK_START_HOUR = int(os.environ.get("LOTTERY_CHECK_START_HOUR", "20"))
 LOTTERY_CHECK_START_MINUTE = int(os.environ.get("LOTTERY_CHECK_START_MINUTE", "0"))
@@ -1702,6 +1705,8 @@ def parse_lottery_draw_date(value):
         if re.fullmatch(r"\d{10}|\d{13}", value):
             timestamp = int(value) / (1000 if len(value) == 13 else 1)
             return datetime.fromtimestamp(timestamp, ZoneInfo("Asia/Shanghai")).date()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[+-]\d{2}:\d{2}", value):
+            return date.fromisoformat(value[:10])
         normalized = value.replace("年", "-").replace("月", "-").replace("日", "").replace("/", "-")
         try:
             dt = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
@@ -1733,8 +1738,106 @@ def lottery_wave(number):
         return "🟢", "绿波"
     raise ValueError("特码不在01—49范围")
 
+# Official HKJC result-query protocol. Keep TLS certificate verification enabled.
+HKJC_RESULT_ENDPOINT = "https://info.cld.hkjc.com/graphql/base/"
+HKJC_RESULT_QUERY = """query marksixResult($lastNDraw: Int, $startDate: String, $endDate: String, $drawType: LotteryDrawType) {
+  lotteryDraws(lastNDraw: $lastNDraw, startDate: $startDate, endDate: $endDate, drawType: $drawType) {
+    ...lotteryDrawsFragment
+  }
+}
+
+fragment lotteryDrawsFragment on LotteryDraw {
+  id
+  year
+  no
+  openDate
+  closeDate
+  drawDate
+  status
+  snowballCode
+  snowballName_en
+  snowballName_ch
+  lotteryPool {
+    sell
+    status
+    totalInvestment
+    jackpot
+    unitBet
+    estimatedPrize
+    derivedFirstPrizeDiv
+    lotteryPrizes {
+      type
+      winningUnit
+      dividend
+    }
+  }
+  drawResult {
+    drawnNo
+    xDrawnNo
+  }
+}"""
+HKJC_LEGACY_URL = "https://api3.marksix6.net/lottery_api.php?type=hk"
+LOTTERY_WEB_HK = "https://www.lotobao.com/tools/loto/hk/mark6"
+LOTTERY_WEB_OLD = "https://www.lotobao.com/tools/loto/mo/old_mark6"
+LOTTERY_LEGACY_OLD = "https://api3.marksix6.net/lottery_api.php?type=oldMacau"
+LOTTERY_WEB_OLD_ALT = "https://lotobao.com/loto/mo/old_mark6"
+LOTTERY_WEB_HOMEHK = "https://homehk.org/marksix"
+
+def lottery_target_date(now):
+    """Use the evening's draw date throughout the overnight polling window."""
+    start = LOTTERY_CHECK_START_HOUR * 60 + LOTTERY_CHECK_START_MINUTE
+    end = LOTTERY_CHECK_END_HOUR * 60 + LOTTERY_CHECK_END_MINUTE
+    minute = now.hour * 60 + now.minute
+    return now.date() - timedelta(days=1) if start > end and minute <= end else now.date()
+
+def lottery_canonical_issue(issue, draw_date):
+    if not draw_date or issue is None:
+        return None
+    raw = str(issue).strip()
+    long = re.fullmatch(r"(20\d{2})\s*[-/]?\s*(\d{3})", raw)
+    short = re.fullmatch(r"(\d{2})\s*[-/]\s*(\d{1,3})", raw)
+    if long:
+        year, period = (int(n) for n in long.groups())
+    elif short:
+        yy, period = (int(n) for n in short.groups())
+        year = draw_date.year // 100 * 100 + yy
+    elif re.fullmatch(r"\d{1,3}", raw):
+        year, period = draw_date.year, int(raw)
+    else:
+        return None
+    return f"{year:04d}{period:03d}" if year == draw_date.year and 1 <= period <= 366 else None
+
+def lottery_balls(value):
+    if value is None:
+        return []
+    parts = value if isinstance(value, (list, tuple)) else re.split(r"[,，+＋|\s]+", str(value).strip())
+    if not parts or not all(re.fullmatch(r"\d{1,2}", str(x).strip()) for x in parts):
+        return []
+    return [int(x) for x in parts]
+
+def lottery_valid_record(issue, nums, draw_date):
+    if len(nums) != 7 or len(set(nums)) != 7 or not all(1 <= n <= 49 for n in nums):
+        return None
+    canonical = lottery_canonical_issue(issue, draw_date)
+    if canonical is None:
+        return None
+    return canonical, tuple(nums), draw_date
+
+def lottery_record_key(record):
+    return record[0], tuple(sorted(record[1][:6])), record[1][6]
+
+def lottery_latest_record(records):
+    """Select the most recent dated record; fail closed on contradictory copies."""
+    if not records:
+        return None
+    newest = max(record[2] for record in records)
+    recent = [record for record in records if record[2] == newest]
+    if len({lottery_record_key(record) for record in recent}) != 1:
+        return None
+    return recent[0]
+
 def parse_lottery_json(payload):
-    """Only parse clearly labelled result records. Never infer numbers from arbitrary HTML."""
+    """Only select complete, dated result records, not arbitrary page numbers."""
     def nodes(value):
         if isinstance(value, dict):
             yield value
@@ -1745,55 +1848,203 @@ def parse_lottery_json(payload):
                 yield from nodes(child)
     def first(node, keys):
         return next((node[k] for k in keys if k in node and node[k] is not None), None)
-    def balls(value):
-        parts = value if isinstance(value, list) else re.split(r"[,，+|\s]+", str(value).strip())
-        if not all(re.fullmatch(r"\d{1,2}", str(x).strip()) for x in parts):
-            return []
-        return [int(x) for x in parts]
+    records = []
     for node in nodes(payload):
-        issue = first(node, ("draw_number", "issue", "period", "expect", "issueNo", "drawNo"))
+        issue = first(node, ("draw_number", "issue", "period", "expect", "issueNo", "drawNo", "draw_no"))
         raw = first(node, ("numbers", "main_numbers", "openCode", "open_code", "opencode", "result", "lotteryNumbers"))
         extra = first(node, ("special", "special_number", "tema", "specialNumber"))
-        if issue is None or raw is None or not re.fullmatch(r"[0-9A-Za-z/_-]{1,24}", str(issue)):
+        if issue is None or raw is None:
             continue
-        nums = balls(raw)
+        nums = lottery_balls(raw)
         if len(nums) == 6 and extra is not None:
-            nums += balls(extra)
-        if len(nums) == 7 and len(set(nums)) == 7 and all(1 <= x <= 49 for x in nums):
-            draw_date = None
-            for key in ("draw_date", "drawDate", "draw_time", "drawTime", "open_date", "openDate", "open_time", "openTime", "lotteryDate", "lotteryTime", "date"):
-                draw_date = parse_lottery_draw_date(node.get(key))
-                if draw_date is not None:
-                    break
-            return str(issue), tuple(nums), draw_date
-    return None
+            nums += lottery_balls(extra)
+        draw_date = None
+        for key in ("draw_date", "drawDate", "draw_time", "drawTime", "open_date", "openDate", "open_time", "openTime", "opentime", "lotteryDate", "lotteryTime", "date"):
+            draw_date = parse_lottery_draw_date(node.get(key))
+            if draw_date is not None:
+                break
+        record = lottery_valid_record(issue, nums, draw_date)
+        if record:
+            records.append(record)
+    return lottery_latest_record(records)
 
-async def fetch_lottery_source(client, url):
-    if not url:
-        return None, "未配置"
+def parse_hkjc_result(payload):
+    if not isinstance(payload, dict) or payload.get("errors"):
+        return None
+    data = payload.get("data")
+    draws = data.get("lotteryDraws") if isinstance(data, dict) else None
+    records = []
+    for draw in draws if isinstance(draws, list) else []:
+        if not isinstance(draw, dict):
+            continue
+        result = draw.get("drawResult")
+        if not isinstance(result, dict) or not result.get("drawnNo") or result.get("xDrawnNo") is None:
+            continue
+        draw_date = parse_lottery_draw_date(draw.get("drawDate"))
+        try:
+            year = int(draw["year"])
+            if draw_date and 0 <= year < 100 and year == draw_date.year % 100:
+                year = draw_date.year
+            issue = f"{year:04d}{int(draw['no']):03d}"
+        except (KeyError, TypeError, ValueError):
+            continue
+        nums = lottery_balls(result["drawnNo"]) + lottery_balls(result["xDrawnNo"])
+        record = lottery_valid_record(issue, nums, draw_date)
+        if record:
+            records.append(record)
+    return lottery_latest_record(records)
+
+class LotteryVisibleText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hidden = []
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "template", "noscript"):
+            self.hidden.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.hidden and self.hidden[-1] == tag:
+            self.hidden.pop()
+
+    def handle_data(self, data):
+        if not self.hidden and data.strip():
+            self.parts.append(data.strip())
+
+def parse_lotobao_result(html_body, kind):
+    """Only read the named lottery's labelled latest result section."""
+    if kind not in ("hk", "old_macau"):
+        return None
+    parser = LotteryVisibleText()
+    parser.feed(html_body)
+    text = re.sub(r"\s+", " ", " ".join(parser.parts))
+    title_pattern = (r"港彩\s*[-–—]\s*六合彩" if kind == "hk"
+                     else r"澳彩\s*[-–—]\s*老澳[門门]六合彩")
+    title = re.search(title_pattern, text)
+    if not title:
+        return None
+    section = text[title.end():]
+    heading = re.search(r"今期[開开]彩[結结]果\s*[-–—:：]\s*(\d{2,4})\s*/\s*(\d{1,3})\s*期\s*[（(]\s*(\d{4}-\d{1,2}-\d{1,2})\s*[）)]", section)
+    if not heading:
+        return None
+    yy, period, stamp = heading.groups()
+    draw_date = parse_lottery_draw_date(stamp)
+    # Restrict to the result directly below the labelled date; never scrape an unlabelled sequence.
+    tail = section[heading.end():heading.end()+420]
+    older_heading = re.search(r"\d{1,2}月\d{1,2}日|今期[開开]彩[結结]果", tail)
+    if older_heading:
+        tail = tail[:older_heading.start()]
+    balls_pattern = r"(?<!\d)" + r"\s+".join([r"(\d{1,2})"] * 6) + r"\s*[＋+]\s*(\d{1,2})(?!\d)"
+    records = []
+    for match in re.finditer(balls_pattern, tail):
+        record = lottery_valid_record(f"{yy}/{period.zfill(3)}", [int(x) for x in match.groups()], draw_date)
+        if record:
+            records.append(record)
+        if len(records) == 2:
+            break
+    return lottery_latest_record(records)
+
+def parse_homehk_result(html_body):
+    parser = LotteryVisibleText()
+    parser.feed(html_body)
+    text = re.sub(r"\s+", " ", " ".join(parser.parts))
+    heading = re.search(r"最近收錄的攪珠結果\s*第\s*(\d{2})\s*/\s*(\d{1,3})\s*期\s*(\d{4}年\d{1,2}月\d{1,2}日)", text)
+    if not heading:
+        return None
+    yy, period, stamp = heading.groups()
+    tail = text[heading.end():heading.end()+180]
+    nums = re.match(r"\s*" + r"\s+".join([r"(\d{1,2})"] * 6) + r"\s*特[別别][號号][碼码]?\s*(\d{1,2})(?!\d)", tail)
+    if not nums:
+        return None
+    return lottery_valid_record(f"{yy}/{period}", [int(x) for x in nums.groups()], parse_lottery_draw_date(stamp))
+
+async def fetch_hkjc_source(client, url):
+    query = os.environ.get("HKJC_GRAPHQL_QUERY", HKJC_RESULT_QUERY)
+    target = lottery_target_date(china_now())
+    variables = {"drawType": "All", "startDate": (target-timedelta(days=10)).strftime("%Y%m%d"), "endDate": target.strftime("%Y%m%d")}
+    body = {"operationName": "marksixResult", "variables": variables, "query": query,
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hashlib.sha256(query.encode("utf-8")).hexdigest()}}}
     try:
-        response = await client.get(url, follow_redirects=True)
+        response = await client.post(url, json=body, headers={"Origin": "https://bet.hkjc.com", "Accept": "application/json"}, follow_redirects=False)
         response.raise_for_status()
-        result = parse_lottery_json(response.json())
-        return result, "解析成功" if result else "无法解析有效期号及7个号码"
+        payload = response.json()
+        if isinstance(payload, dict) and payload.get("errors"):
+            return None, "官方GraphQL未返回结果（查询可能受限）"
+        result = parse_hkjc_result(payload)
+        return result, "解析成功" if result else "未取得有效开奖记录"
     except (httpx.HTTPError, ValueError, TypeError) as error:
         return None, f"获取或解析失败（{type(error).__name__}）"
 
-async def load_lottery(client, spec):
-    _, _, _, primary_key, primary_default, secondary_key, secondary_default, _ = spec
-    primary, ps = await fetch_lottery_source(client, os.environ.get(primary_key, primary_default).strip())
-    secondary, ss = await fetch_lottery_source(client, os.environ.get(secondary_key, secondary_default).strip())
-    if primary and secondary and (primary[0] != secondary[0] or tuple(sorted(primary[1][:6])) != tuple(sorted(secondary[1][:6])) or primary[1][6] != secondary[1][6]):
-        return None, "两个数据源不一致，停止发布"
-    if primary and secondary and primary[2] and secondary[2] and primary[2] != secondary[2]:
-        return None, "两个数据源开奖日期不一致，停止发布"
-    result = primary or secondary
-    if primary and secondary and not primary[2] and secondary[2]:
-        result = (primary[0], primary[1], secondary[2])
-    status = f"主源：{ps}；备用：{ss}"
-    if result:
-        status += f"；使用{'主源' if primary else '备用源'}"
-    return result, status
+async def fetch_lottery_source(client, url, kind):
+    if not url:
+        return None, "未配置"
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        if kind == "hk" and host == "info.cld.hkjc.com":
+            return await fetch_hkjc_source(client, url)
+        response = await client.get(url, follow_redirects=True)
+        response.raise_for_status()
+        if host in ("lotobao.com", "www.lotobao.com"):
+            final_host = (urlparse(str(response.url)).hostname or "").lower()
+            if final_host not in ("lotobao.com", "www.lotobao.com"):
+                return None, "备用网页跳转到其他站点"
+            result = parse_lotobao_result(response.text, kind)
+        elif kind == "hk" and host in ("homehk.org", "www.homehk.org"):
+            final_host = (urlparse(str(response.url)).hostname or "").lower()
+            if final_host not in ("homehk.org", "www.homehk.org"):
+                return None, "备用网页跳转到其他站点"
+            result = parse_homehk_result(response.text)
+        else:
+            result = parse_lottery_json(response.json())
+        return result, "解析成功" if result else "未取得有效日期、期号和7个号码"
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        return None, f"获取或解析失败（{type(error).__name__}）"
+
+def lottery_freshness(kind, record, target):
+    if record is None:
+        return "无有效开奖"
+    issue, _, draw_date = record
+    if draw_date != target:
+        return f"旧记录 {issue}期（{draw_date}）" if draw_date < target else f"未来记录 {issue}期（{draw_date}）"
+    if kind in ("new_macau", "old_macau") and int(issue[-3:]) != draw_date.timetuple().tm_yday:
+        return f"期号与开奖日期不匹配 {issue}期（{draw_date}）"
+    return None
+
+async def load_lottery(client, spec, target=None):
+    kind, _, _, primary_key, primary_default, secondary_key, secondary_default, _ = spec
+    target = target or lottery_target_date(china_now())
+    primary = os.environ.get(primary_key, primary_default).strip()
+    secondary = os.environ.get(secondary_key, secondary_default).strip()
+    # Upgrade the previous default HKJC HTML link to its structured API.
+    if kind == "hk" and (urlparse(primary).hostname or "").lower() == "bet.hkjc.com":
+        primary = HKJC_RESULT_ENDPOINT
+    candidates = [("主源", primary), ("备用", secondary)]
+    if kind == "hk":
+        candidates.extend([("网页备用", LOTTERY_WEB_HK), ("另一结果网页", LOTTERY_WEB_HOMEHK), ("旧接口", HKJC_LEGACY_URL)])
+    if kind == "old_macau":
+        candidates.extend([("网页备用", LOTTERY_WEB_OLD), ("备用网页路径", LOTTERY_WEB_OLD_ALT), ("旧接口", LOTTERY_LEGACY_OLD)])
+    sources = []
+    seen = set()
+    for label, url in candidates:
+        if url and url not in seen:
+            sources.append((label, url))
+            seen.add(url)
+    outcomes = await asyncio.gather(*(fetch_lottery_source(client, url, kind) for _, url in sources))
+    current = []
+    status = [f"目标开奖日：{target}"]
+    for (label, url), (record, message) in zip(sources, outcomes):
+        problem = lottery_freshness(kind, record, target)
+        status.append(f"{label}（{urlparse(url).hostname}）：{problem if record and problem else message if problem else '当期有效'}")
+        if not problem:
+            current.append((label, record, (urlparse(url).hostname or "").lower().removeprefix("www.")))
+    if not current:
+        return None, "；".join(status) + "；等待当期开奖，不发布旧数据"
+    if len({lottery_record_key(record) for _, record, _ in current}) != 1:
+        return None, "；".join(status) + "；当期多个来源不一致，停止发布"
+    label, record, _ = current[0]
+    independent = {host for _, _, host in current}
+    return record, "；".join(status) + f"；采用{label}" + ("（多个来源当期一致）" if len(independent)>1 else "（仅一个当期来源）")
 
 def lottery_text(name, result, now=None):
     issue, nums, source_date = result
@@ -1842,21 +2093,27 @@ def pending_lottery_groups(kind, issue):
         """, (kind, issue)).fetchall()
 
 async def lottery_scheduler_task(context):
-    if not lottery_window_open(china_now()) or not get_registered_groups():
+    now = china_now()
+    groups = get_registered_groups()
+    if not lottery_window_open(now) or not groups:
         return
+    target = lottery_target_date(now)
     async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
         for spec in LOTTERY_SPECS:
             kind, name, flag, *_, poster_key = spec
             if not enabled(flag):
                 continue
-            result, status = await load_lottery(client, spec)
+            result, status = await load_lottery(client, spec, target)
             if result is None:
                 logger.warning("%s开奖未发布：%s", name, status)
                 continue
             issue = result[0]
             text = lottery_text(name, result)
             poster = os.environ.get(poster_key, "").strip()
-            for row in pending_lottery_groups(kind, issue):
+            pending = pending_lottery_groups(kind, issue)
+            if not pending:
+                logger.info("%s开奖 %s期（%s）已经推送，无需重复", name, issue, target)
+            for row in pending:
                 chat_id = row["chat_id"]
                 try:
                     if poster:
@@ -1869,6 +2126,7 @@ async def lottery_scheduler_task(context):
                     with db_connect() as conn:
                         conn.execute("INSERT OR IGNORE INTO lottery_delivered VALUES (?,?,?)", (chat_id, kind, issue))
                         conn.commit()
+                    logger.info("%s开奖推送成功 | %s期 | %s | chat_id=%s", name, issue, target, chat_id)
                 except TelegramError as error:
                     logger.warning("%s开奖推送失败：chat=%s %s", name, chat_id, error)
 
@@ -1876,7 +2134,7 @@ async def test_lottery(update, context):
     if not update.effective_user or update.effective_user.id != ADMIN_ID:
         await update.effective_message.reply_text("❌ 你没有管理员权限。")
         return
-    lines = ["🎱 彩票数据源检测（不群发）"]
+    lines = ["🎱 彩票数据源检测（不群发，只接受当前开奖日）"]
     async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
         for spec in LOTTERY_SPECS:
             _, name, flag, *_ = spec
@@ -1884,7 +2142,7 @@ async def test_lottery(update, context):
                 lines.append(f"{name}：已关闭")
                 continue
             result, status = await load_lottery(client, spec)
-            lines.append(f"{name}：{'✅ ' + result[0] + '期' if result else '❌ 未取得有效数据'}\n{status}")
+            lines.append(f"{name}：{'✅ ' + result[0] + '期' if result else '⏳ 无当前开奖日有效数据'}\n{status}")
     await update.effective_message.reply_text("\n\n".join(lines))
 
 async def preview_lottery(update, context):
@@ -1902,7 +2160,7 @@ async def preview_lottery(update, context):
                 continue
             result, status = await load_lottery(client, spec)
             if result is None:
-                await update.effective_message.reply_text(f"{name}：未取得有效数据\n{status}")
+                await update.effective_message.reply_text(f"{name}：等待当期开奖或接口更新（不发布旧记录）\n{status}")
                 continue
             await update.effective_message.reply_text(lottery_text(name, result), parse_mode="HTML")
 
