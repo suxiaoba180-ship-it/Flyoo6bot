@@ -37,18 +37,27 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 # ==================================================
 # 管理员 Telegram ID
 # ==================================================
-ADMIN_ID = 9205520175
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "9205520175"))
 
 # ==================================================
 # 客服群 ID
 # ==================================================
-SUPPORT_GROUP_ID = -1004473160615
+SUPPORT_GROUP_ID = int(os.environ.get("SUPPORT_GROUP_ID", "-1004473160615"))
+CUSTOMER_BOT_USERNAME = os.environ.get("CUSTOMER_BOT_USERNAME", "sheng0181bot").strip().lstrip("@")
+
+def enabled(name, default=True):
+    return os.environ.get(name, str(default)).strip().lower() == "true"
+
+BASKETBALL_ENABLED = enabled("BASKETBALL_ENABLED", False)
+ADS_ENABLED = enabled("ADS_ENABLED")
+# Separate customer database when moving to a different forum; existing default remains intact.
+
 
 # ==================================================
 # 客服系统持久化数据库
 # ==================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "bot_data.db"))
+DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "bot_data.db" if SUPPORT_GROUP_ID == -1004473160615 else f"bot_data_{abs(SUPPORT_GROUP_ID)}.db"))
 
 def db_connect():
     conn = sqlite3.connect(DB_PATH, timeout=30)
@@ -92,6 +101,14 @@ def init_db():
                 cache_key TEXT PRIMARY KEY,
                 data TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS lottery_delivered (
+                chat_id INTEGER NOT NULL,
+                lottery_type TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                PRIMARY KEY (chat_id, lottery_type, issue)
             )
         """)
         conn.commit()
@@ -310,7 +327,7 @@ async def send_scheduled_ads(context: ContextTypes.DEFAULT_TYPE):
     for row in get_registered_groups():
         chat_id = row["chat_id"]
         data = GROUP_ADS.get(chat_id, default_ad)
-        ad_text = data["text"]
+        ad_text = customer_text(data["text"])
         ad_image_name = data.get("image")
 
         sent_message = None  # 用于接收发送成功后的消息对象
@@ -394,8 +411,11 @@ MAIN_REPLY_MARKUP = ReplyKeyboardMarkup(
     is_persistent=True,
 )
 
+def customer_text(text):
+    return text.replace("@sheng0181bot", "@" + CUSTOMER_BOT_USERNAME)
+
 def get_inline_keyboard():
-    bot_username = "sheng0181bot" 
+    bot_username = CUSTOMER_BOT_USERNAME
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton("📝 注册平台", url=f"https://t.me/{bot_username}?start=register"),
@@ -527,6 +547,7 @@ async def notify_customer_action(context: ContextTypes.DEFAULT_TYPE, user, actio
 
 
 async def send_feature_content(update_or_query, image_filename, text_content):
+    text_content = customer_text(text_content)
     if hasattr(update_or_query, "message") and update_or_query.message:
         target_message = update_or_query.message
     else:
@@ -833,7 +854,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data in button_mapping:
         name, img, text = button_mapping[data]
         await notify_customer_action(context, user, name)
-        bot_username = "sheng0181bot"
+        bot_username = CUSTOMER_BOT_USERNAME
+        text = customer_text(text)
         
         try:
             image_path = os.path.join(BASE_DIR, img)
@@ -1637,6 +1659,136 @@ async def send_basketball_recommendations(context: ContextTypes.DEFAULT_TYPE):
         logger.exception("篮球赛事任务异常：%s", exc)
 
 
+
+# ==================================================
+# 港澳六合彩：结构化数据解析、逐群去重及管理员诊断
+# ==================================================
+LOTTERY_SPECS = (
+    ("hk", "香港六合彩", "HK_LOTTERY_ENABLED", "HK_LOTTERY_PRIMARY_URL", "https://bet.hkjc.com/marksix/Results.aspx?lang=ch", "HK_LOTTERY_SECONDARY_URL", "https://api3.marksix6.net/lottery_api.php?type=hk", "HK_LOTTERY_POSTER"),
+    ("new_macau", "新澳门六合彩", "NEW_MACAU_LOTTERY_ENABLED", "NEW_MACAU_PRIMARY_URL", "https://api3.marksix6.net/lottery_api.php?type=newMacau", "NEW_MACAU_SECONDARY_URL", "", "NEW_MACAU_LOTTERY_POSTER"),
+    ("old_macau", "老澳门六合彩", "OLD_MACAU_LOTTERY_ENABLED", "OLD_MACAU_PRIMARY_URL", "https://api3.marksix6.net/lottery_api.php?type=oldMacau", "OLD_MACAU_SECONDARY_URL", "", "OLD_MACAU_LOTTERY_POSTER"),
+)
+LOTTERY_CHECK_START_HOUR = int(os.environ.get("LOTTERY_CHECK_START_HOUR", "20"))
+LOTTERY_CHECK_START_MINUTE = int(os.environ.get("LOTTERY_CHECK_START_MINUTE", "0"))
+LOTTERY_CHECK_END_HOUR = int(os.environ.get("LOTTERY_CHECK_END_HOUR", "1"))
+LOTTERY_CHECK_END_MINUTE = int(os.environ.get("LOTTERY_CHECK_END_MINUTE", "30"))
+
+def lottery_window_open(now):
+    minute = now.hour * 60 + now.minute
+    start = LOTTERY_CHECK_START_HOUR * 60 + LOTTERY_CHECK_START_MINUTE
+    end = LOTTERY_CHECK_END_HOUR * 60 + LOTTERY_CHECK_END_MINUTE
+    return start <= minute <= end if start <= end else minute >= start or minute <= end
+
+def parse_lottery_json(payload):
+    """Only parse clearly labelled result records. Never infer numbers from arbitrary HTML."""
+    def nodes(value):
+        if isinstance(value, dict):
+            yield value
+            for child in value.values():
+                yield from nodes(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from nodes(child)
+    def first(node, keys):
+        return next((node[k] for k in keys if k in node and node[k] is not None), None)
+    def balls(value):
+        parts = value if isinstance(value, list) else re.split(r"[,，+|\s]+", str(value).strip())
+        if not all(re.fullmatch(r"\d{1,2}", str(x).strip()) for x in parts):
+            return []
+        return [int(x) for x in parts]
+    for node in nodes(payload):
+        issue = first(node, ("draw_number", "issue", "period", "expect", "issueNo", "drawNo"))
+        raw = first(node, ("numbers", "main_numbers", "openCode", "open_code", "opencode", "result", "lotteryNumbers"))
+        extra = first(node, ("special", "special_number", "tema", "specialNumber"))
+        if issue is None or raw is None or not re.fullmatch(r"[0-9A-Za-z/_-]{1,24}", str(issue)):
+            continue
+        nums = balls(raw)
+        if len(nums) == 6 and extra is not None:
+            nums += balls(extra)
+        if len(nums) == 7 and len(set(nums)) == 7 and all(1 <= x <= 49 for x in nums):
+            return str(issue), tuple(nums)
+    return None
+
+async def fetch_lottery_source(client, url):
+    if not url:
+        return None, "未配置"
+    try:
+        response = await client.get(url, follow_redirects=True)
+        response.raise_for_status()
+        result = parse_lottery_json(response.json())
+        return result, "解析成功" if result else "无法解析有效期号及7个号码"
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        return None, f"获取或解析失败（{type(error).__name__}）"
+
+async def load_lottery(client, spec):
+    _, _, _, primary_key, primary_default, secondary_key, secondary_default, _ = spec
+    primary, ps = await fetch_lottery_source(client, os.environ.get(primary_key, primary_default).strip())
+    secondary, ss = await fetch_lottery_source(client, os.environ.get(secondary_key, secondary_default).strip())
+    if primary and secondary and (primary[0] != secondary[0] or tuple(sorted(primary[1][:6])) != tuple(sorted(secondary[1][:6])) or primary[1][6] != secondary[1][6]):
+        return None, "两个数据源不一致，停止发布"
+    result = primary or secondary
+    status = f"主源：{ps}；备用：{ss}"
+    if result:
+        status += f"；使用{'主源' if primary else '备用源'}"
+    return result, status
+
+def lottery_text(name, result):
+    issue, nums = result
+    return f"🎱 【{name}开奖结果】\n期号：{issue}期\n平码：{' '.join(f'{n:02d}' for n in nums[:6])}\n特码：{nums[6]:02d}"
+
+def pending_lottery_groups(kind, issue):
+    with db_connect() as conn:
+        return conn.execute("""
+            SELECT g.chat_id FROM registered_groups g WHERE g.enabled = 1
+            AND NOT EXISTS (SELECT 1 FROM lottery_delivered d WHERE d.chat_id=g.chat_id AND d.lottery_type=? AND d.issue=?)
+        """, (kind, issue)).fetchall()
+
+async def lottery_scheduler_task(context):
+    if not lottery_window_open(china_now()) or not get_registered_groups():
+        return
+    async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for spec in LOTTERY_SPECS:
+            kind, name, flag, *_, poster_key = spec
+            if not enabled(flag):
+                continue
+            result, status = await load_lottery(client, spec)
+            if result is None:
+                logger.warning("%s开奖未发布：%s", name, status)
+                continue
+            issue, nums = result
+            text = lottery_text(name, result)
+            poster = os.environ.get(poster_key, "").strip()
+            for row in pending_lottery_groups(kind, issue):
+                chat_id = row["chat_id"]
+                try:
+                    if poster:
+                        try:
+                            await context.bot.send_photo(chat_id=chat_id, photo=poster, caption=text)
+                        except TelegramError:
+                            await context.bot.send_message(chat_id=chat_id, text=text)
+                    else:
+                        await context.bot.send_message(chat_id=chat_id, text=text)
+                    with db_connect() as conn:
+                        conn.execute("INSERT OR IGNORE INTO lottery_delivered VALUES (?,?,?)", (chat_id, kind, issue))
+                        conn.commit()
+                except TelegramError as error:
+                    logger.warning("%s开奖推送失败：chat=%s %s", name, chat_id, error)
+
+async def test_lottery(update, context):
+    if not update.effective_user or update.effective_user.id != ADMIN_ID:
+        await update.effective_message.reply_text("❌ 你没有管理员权限。")
+        return
+    lines = ["🎱 彩票数据源检测（不群发）"]
+    async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for spec in LOTTERY_SPECS:
+            _, name, flag, *_ = spec
+            if not enabled(flag):
+                lines.append(f"{name}：已关闭")
+                continue
+            result, status = await load_lottery(client, spec)
+            lines.append(f"{name}：{'✅ ' + result[0] + '期' if result else '❌ 未取得有效数据'}\n{status}")
+    await update.effective_message.reply_text("\n\n".join(lines))
+
 # ==================================================
 # 主程序
 # ==================================================
@@ -1652,25 +1804,22 @@ def main():
     )
 
     if app.job_queue:
-        # 1. 广告任务（每小时一次）
-        app.job_queue.run_repeating(
-            send_scheduled_ads,
-            interval=3600,
-            first=3600
-        )
-        
-        # 2. 篮球推荐调度任务（每小时检查一次时间段）
-        app.job_queue.run_repeating(
-            basketball_scheduler_task,
-            interval=3600,
-            first=30
-        )
+        if ADS_ENABLED:
+            app.job_queue.run_repeating(send_scheduled_ads, interval=3600, first=3600, name="scheduled_ads")
+        if BASKETBALL_ENABLED:
+            app.job_queue.run_repeating(basketball_scheduler_task, interval=3600, first=30, name="basketball")
+        if any(enabled(spec[2]) for spec in LOTTERY_SPECS):
+            app.job_queue.run_repeating(lottery_scheduler_task, interval=300, first=15, name="lottery", job_kwargs={"max_instances": 1, "coalesce": True})
+
+    logger.info("功能开关：广告=%s 篮球=%s 香港=%s 新澳门=%s 老澳门=%s", ADS_ENABLED, BASKETBALL_ENABLED, *(enabled(spec[2]) for spec in LOTTERY_SPECS))
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("admin", admin_test))
     app.add_handler(CommandHandler("groupid", groupid))
-    app.add_handler(CommandHandler("test_basketball", test_basketball_manual))
+    if BASKETBALL_ENABLED:
+        app.add_handler(CommandHandler("test_basketball", test_basketball_manual))
+    app.add_handler(CommandHandler("testlottery", test_lottery))
     app.add_handler(CommandHandler(["take", "release", "panel"], support_command))
 
     app.add_handler(CommandHandler("register", start))
